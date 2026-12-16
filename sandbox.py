@@ -12,7 +12,7 @@ import torch
 
 
 import gymnasium as gym
-import highway_env
+import highway_env 
 
 from gymnasium.wrappers import RecordVideo
 from stable_baselines3 import PPO
@@ -28,7 +28,7 @@ from tqdm.rich import tqdm as rich_tqdm
 env_id = "highway-v0"
 base_env = gym.make("highway-v0",
                     config={
-                        "obseravation": {
+                        "observation": {
                             "type": "OccupancyGrid",
                             "vehicles_count": 10,
                             "features": ["presence", "x", "y", "vx", "vy"],
@@ -43,15 +43,18 @@ base_env = gym.make("highway-v0",
                             "absolute": False
                         },
                         "simulation_frequency": 10, # Also increase when more confident in training
-                        "vehicle_count": 10 # TODO: Increase to 50 after training is more sucessful
+                        "vehicle_count": 50
                     }
     )
+base_env.reset()
 
 ## (HYPER) PARAMS
-video_length = 500
+video_length = 50
 TIMESTEP = 10000
 log_dir = "./logs/"
 W_COLLISION = 10
+W_SAFE = 1
+W_PADDING = 1
 
 
 os.makedirs(log_dir, exist_ok=True)
@@ -65,12 +68,25 @@ class CustomRewardWrapper(gym.Wrapper):
         #   - vehicle presence (1 or 0)
         #   - vehicle x and y position (relative to ego vehicle)
         #   - vehicle x and y velocity
+        # occupancty_grid = obs["occupancy_grid"]
+
         custom_reward = (
             reward
             - (W_COLLISION * int(info["crashed"]))
         )
 
         return obs, custom_reward, terminated, truncated, info
+
+# Callback function to monitor observations during training
+class TrainingCallback(sb3_callbacks.BaseCallback):
+    def __init__(self, verbose=1):
+        super().__init__()
+
+    def _on_step(self) -> bool:
+        print(self.locals['new_obs'][0][0])
+        print("HELLLO")
+
+        return True
 
 new_rew_env = CustomRewardWrapper(base_env)
 monitored_env = Monitor(new_rew_env, log_dir)
@@ -85,7 +101,8 @@ model = PPO(
     batch_size=64,
     device=torch.device("cuda" if torch.cuda.is_available() else "cpu")
     )
-model.learn(total_timesteps=timesteps, progress_bar=True)
+
+model.learn(total_timesteps=timesteps, progress_bar=True, callback = TrainingCallback())
 
 monitored_env.close()
 
@@ -119,23 +136,3 @@ plt.title("Training Curve")
 
 plt.tight_layout()
 plt.show()
-
-# record and save video
-# Create a vectorized evaluation environment with render_mode="rgb_array"
-eval_env = DummyVecEnv([lambda: gym.make(base_env.spec.id, render_mode="rgb_array")])
-
-eval_env = VecVideoRecorder(
-    eval_env, # this was user-defined, above
-    video_folder=video_dir, # this can be changed as well, above
-    record_video_trigger=lambda x: x == 0,
-    video_length=video_length,
-    name_prefix=f"trained-agent-{env_id}",
-)
-
-obs = eval_env.reset()
-for _ in range(video_length + 1):
-    action, _ = model.predict(obs, deterministic=True)
-    obs, _, _, _ = eval_env.step(action)
-
-# Close the environment to finalize and save the MP4 file
-eval_env.close()
